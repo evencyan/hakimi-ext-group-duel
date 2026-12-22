@@ -1121,6 +1121,8 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         `💰 赌注：${stake} ${stakeUnit}`,
         `👉 请 [${target.name}] 在 60 秒内发「接战」应战，或发「拒绝」认怂（发起方发「取消决斗」可撤回）`,
       ].join('\n'),
+      recordToHistory: true,
+      historySummary: `恶魔轮盘发起：[${myName}] 向 [${target.name}] 发起决斗（赌注 ${stake} ${stakeUnit}）`,
     };
   }
 
@@ -1204,8 +1206,9 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         `💡 超时 ${turnSec}s 判负（折半扣分）；可发「规则 / 道具 / 战局 / 取消决斗 / 认输」`,
       ];
 
+      const cur = match.players[match.turnIdx];
+      const startSummary = `恶魔轮盘开局：[${p0.name}] vs [${p1.name}]（赌注 ${match.stake} 分，[${cur.name}] 先手）`;
       if (canUseBattleCard(sessionKey, config)) {
-        const cur = match.players[match.turnIdx];
         dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match));
         const lines = [
           `🔥 恶魔轮盘开局！[${p0.name}] vs [${p1.name}]（赌注 ${match.stake} 分 · 各 ${maxHp} 血）`,
@@ -1213,7 +1216,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
           ...introLines,
           `👉 先手：[${cur.name}]（战况图马上送到）`,
         ];
-        return { block: true, reply: lines.join('\n') };
+        return { block: true, reply: lines.join('\n'), recordToHistory: true, historySummary: startSummary };
       }
 
       const lines = [
@@ -1223,7 +1226,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         '',
         formatStatusPanel(match),
       ];
-      return { block: true, reply: lines.join('\n') };
+      return { block: true, reply: lines.join('\n'), recordToHistory: true, historySummary: startSummary };
     }
     return { block: false };
   }
@@ -1247,9 +1250,15 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       return { block: true, reply: '强制中止只有管理员能用哦，选手想平局散场可以发「取消决斗」让对方回复「同意取消」，或发「认输」' };
     }
     clearMatchTimer(sessionKey);
+    const [ap0, ap1] = match.players;
     delete store.active[sessionKey];
     saveStore(store);
-    return { block: true, reply: '🛑 管理员强制中止了当前恶魔轮盘对局，不扣分' };
+    return {
+      block: true,
+      reply: '🛑 管理员强制中止了当前恶魔轮盘对局，不扣分',
+      recordToHistory: true,
+      historySummary: `恶魔轮盘已由管理员中止：[${ap0.name}] vs [${ap1.name}]（不扣分）`,
+    };
   }
 
   if (pIdx === -1) return { block: false };
@@ -1264,16 +1273,28 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
     if (/^同意取消$/i.test(clean)) {
       if (!pending || pending.byIdx === pIdx) return { block: false };
       clearMatchTimer(sessionKey);
+      const [cp0, cp1] = match.players;
       delete store.active[sessionKey];
       saveStore(store);
-      return { block: true, reply: '🤝 双方同意取消，本局恶魔轮盘已平局解散，不扣分' };
+      return {
+        block: true,
+        reply: '🤝 双方同意取消，本局恶魔轮盘已平局解散，不扣分',
+        recordToHistory: true,
+        historySummary: `恶魔轮盘平局取消：[${cp0.name}] vs [${cp1.name}]（不扣分）`,
+      };
     }
 
     if (pending && pending.byIdx !== pIdx) {
       clearMatchTimer(sessionKey);
+      const [cp0, cp1] = match.players;
       delete store.active[sessionKey];
       saveStore(store);
-      return { block: true, reply: '🤝 双方同意取消，本局恶魔轮盘已平局解散，不扣分' };
+      return {
+        block: true,
+        reply: '🤝 双方同意取消，本局恶魔轮盘已平局解散，不扣分',
+        recordToHistory: true,
+        historySummary: `恶魔轮盘平局取消：[${cp0.name}] vs [${cp1.name}]（不扣分）`,
+      };
     }
     match.cancelRequest = { byIdx: pIdx, at: now };
     saveStore(store);
@@ -1286,9 +1307,14 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
   }
 
   if (/^认输$/i.test(clean)) {
+    const winner = match.players[1 - pIdx];
+    const loser = match.players[pIdx];
+    const stake = match.stake;
     return {
       block: true,
-      reply: finishMatch(store, sessionKey, match, 1 - pIdx, `🏳️ [${match.players[pIdx].name}] 当场举手投降啦`),
+      reply: finishMatch(store, sessionKey, match, 1 - pIdx, `🏳️ [${loser.name}] 当场举手投降啦`),
+      recordToHistory: true,
+      historySummary: `恶魔轮盘结算：[${winner.name}] 击败 [${loser.name}]（对方认输），赢得 ${stake} 分`,
     };
   }
 
@@ -1446,15 +1472,21 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
 
   // 胜负判定
   if (opp.hp <= 0) {
+    const stake = match.stake;
     return {
       block: true,
       reply: finishMatch(store, sessionKey, match, pIdx, events.join('\n')),
+      recordToHistory: true,
+      historySummary: `恶魔轮盘结算：[${me.name}] 击败 [${opp.name}]，赢得 ${stake} 分`,
     };
   }
   if (me.hp <= 0) {
+    const stake = match.stake;
     return {
       block: true,
       reply: finishMatch(store, sessionKey, match, 1 - pIdx, events.join('\n')),
+      recordToHistory: true,
+      historySummary: `恶魔轮盘结算：[${opp.name}] 击败 [${me.name}]（自爆出局），赢得 ${stake} 分`,
     };
   }
 
@@ -1509,13 +1541,23 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.7.0',
+  version: '1.8.0',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
   homepage: 'https://github.com/evencyan/hakimi-ext-group-duel',
   module: 'ops',
   tags: ['娱乐', '游戏', '决斗', '轮盘', '人品联动'],
+  menuGroup: '娱乐互动',
+  menuAliases: ['恶魔轮盘', '轮盘', '决斗', '恶魔轮盘决斗'],
+  menuCommands: [
+    { cmd: '决斗', usage: '决斗 @某人 [赌注5~20]', desc: '发起恶魔轮盘对决（默认赌 10 分，装有人品插件时掠夺今日人品分，否则走独立积分）', scope: 'group' },
+    { cmd: '接战 / 拒绝 / 取消决斗', usage: '接战 / 拒绝 / 取消决斗（局内可双方「同意取消」）', desc: '应战、拒绝或撤回邀请，局内协商平局散桌', scope: 'group' },
+    { cmd: '打他 / 打自己', usage: '打他 / 打自己', desc: '轮到你时开枪（空弹打自己无伤且保留回合继续行动）', scope: 'group' },
+    { cmd: '使用道具', usage: '饮料 / 锯子 / 手铐 / 华子 / 逆转', desc: '开枪前直接发道具名使用（每人最多持 3 件，可连用）', scope: 'group' },
+    { cmd: '决斗规则 / 决斗榜', usage: '决斗规则 / 道具说明 / 战局 / 催一下 / 认输 / 决斗榜', desc: '查看规则、道具、当前战况图或本群战绩榜（局内可简发「规则」「道具」）', scope: 'group' },
+    { cmd: '结束决斗', usage: '结束决斗', desc: '管理员强制中止本群当前恶魔轮盘对局（不扣分）', scope: 'group', ownerOnly: true },
+  ],
   settings: [
     {
       key: 'enableBattleCard',
