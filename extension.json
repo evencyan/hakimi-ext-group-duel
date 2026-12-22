@@ -1,0 +1,27 @@
+{
+  "id": "group-duel",
+  "name": "恶魔轮盘决斗",
+  "version": "1.7.0",
+  "description": "0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。",
+  "module": "ops",
+  "capsuleId": "group-duel",
+  "capsuleLabel": "恶魔轮盘决斗",
+  "tags": [
+    "娱乐",
+    "游戏",
+    "决斗",
+    "轮盘",
+    "人品联动"
+  ],
+  "author": "evencyan",
+  "license": "MIT",
+  "homepage": "https://github.com/evencyan/hakimi-ext-group-duel",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process"
+  ]
+}
