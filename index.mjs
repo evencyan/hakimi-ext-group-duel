@@ -40,6 +40,11 @@ function resolveRenderScript() {
 }
 
 const DEFAULT_MAX_HP = 4;
+const DEFAULT_MIN_STAKE = 5;
+const DEFAULT_MAX_STAKE = 20;
+const DEFAULT_STAKE = 10;
+const HARD_MIN_STAKE = 1;
+const HARD_MAX_STAKE = 500;
 const MAX_ITEMS = 3;
 const CHALLENGE_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_TIMEOUT_SEC = 120;
@@ -588,12 +593,13 @@ function clearMatchTimer(sessionKey) {
 function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
   clearMatchTimer(sessionKey);
   if (!matchSnapshot) return;
-  const delayMs = matchSnapshot.status === 'waiting'
+  const timeoutMs = matchSnapshot.status === 'waiting'
     ? CHALLENGE_TIMEOUT_MS
     : getMatchTurnTimeoutMs(matchSnapshot);
-  const expectedUpdatedAt = matchSnapshot.updatedAt;
+  const expectedUpdatedAt = Number(matchSnapshot.updatedAt) || Date.now();
   const expectedStatus = matchSnapshot.status;
   const groupId = extractQqGroupId(sessionKey);
+  const waitMs = Math.max(0, (expectedUpdatedAt + timeoutMs) - Date.now()) + 200;
 
   const timer = setTimeout(() => {
     activeTimers.delete(sessionKey);
@@ -610,7 +616,7 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
       const loserIdx = cur.turnIdx;
       const winnerIdx = 1 - loserIdx;
       const loser = cur.players[loserIdx];
-      const sec = Math.round(delayMs / 1000);
+      const sec = Math.round(timeoutMs / 1000);
       const halfStake = Math.max(1, Math.floor((Number(cur.stake) || 10) / 2));
       notice = finishMatch(
         store,
@@ -627,14 +633,40 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
         log?.(`[group-duel] 超时自动播报失败: ${err?.message || err}`);
       });
     }
-  }, delayMs + 200);
+  }, waitMs);
   if (typeof timer.unref === 'function') timer.unref();
   activeTimers.set(sessionKey, timer);
+}
+
+function restoreActiveTimers(log = null) {
+  const store = loadStore();
+  for (const [sessionKey, match] of Object.entries(store.active)) {
+    if (!match || (match.status !== 'waiting' && match.status !== 'playing')) continue;
+    scheduleMatchTimer(sessionKey, match, log);
+  }
+}
+
+if (process.env.QQ_CAT_PLUGIN_SANDBOX === '1' || process.env.GROUP_DUEL_RESTORE_TIMERS === '1') {
+  restoreActiveTimers();
 }
 
 function resolveMaxHp(config) {
   const n = Math.round(Number(config?.maxHp) || DEFAULT_MAX_HP);
   return Math.max(3, Math.min(6, n));
+}
+
+function resolveStakeConfig(config) {
+  const rawMin = Number(config?.minStake);
+  const rawMax = Number(config?.maxStake);
+  const rawDefault = Number(config?.defaultStake);
+  let minStake = Number.isFinite(rawMin) ? Math.round(rawMin) : DEFAULT_MIN_STAKE;
+  let maxStake = Number.isFinite(rawMax) ? Math.round(rawMax) : DEFAULT_MAX_STAKE;
+  minStake = Math.max(HARD_MIN_STAKE, Math.min(HARD_MAX_STAKE, minStake));
+  maxStake = Math.max(HARD_MIN_STAKE, Math.min(HARD_MAX_STAKE, maxStake));
+  if (minStake > maxStake) [minStake, maxStake] = [maxStake, minStake];
+  let defaultStake = Number.isFinite(rawDefault) ? Math.round(rawDefault) : DEFAULT_STAKE;
+  defaultStake = Math.max(minStake, Math.min(maxStake, defaultStake));
+  return { minStake, maxStake, defaultStake };
 }
 
 function getMatchMaxHp(match) {
@@ -920,20 +952,24 @@ function parseDuelChallenge(cleanText) {
   if (!m) return null;
   let rest = m[1].trim();
   let stake = null;
-  const tailNum = /\s+(\d{1,3})$/.exec(rest);
+  const tailNum = /\s+(\d{1,4})$/.exec(rest);
   if (tailNum) {
     const candidate = Number(tailNum[1]);
-    // 超过 100 视为 QQ 号而非赌注
-    if (candidate <= 100) {
+    const prefix = rest.slice(0, tailNum.index).trim();
+    // 1~4 位尾数字视为赌注（QQ 号至少 5 位，不会误判）
+    if (prefix && Number.isFinite(candidate)) {
       stake = candidate;
-      rest = rest.slice(0, tailNum.index).trim();
+      rest = prefix;
     }
   }
   return { targetRaw: rest, stake };
 }
 
 function buildRulesText(config) {
-  const defaultStake = Math.max(5, Math.min(20, Math.round(Number(config?.defaultStake) || 10)));
+  const { minStake, maxStake, defaultStake } = resolveStakeConfig(config);
+  const stakeRangeText = minStake === maxStake
+    ? `固定 ${minStake} 分`
+    : `${minStake}~${maxStake} 分，默认 ${defaultStake} 分`;
   const maxDaily = Math.max(1, Math.min(30, Math.round(Number(config?.maxDailyPerUser) || 5)));
   const maxHp = resolveMaxHp(config);
   const turnSec = Math.round(resolveTurnTimeoutMs(config) / 1000);
@@ -952,7 +988,7 @@ function buildRulesText(config) {
     '🔫 恶魔轮盘决斗 · 玩法规则',
     '',
     '【怎么开局】',
-    `• 发「决斗 @某人」或「决斗 @某人 赌注」（5~20 分，默认 ${defaultStake} 分），对方 60 秒内发「接战」开打`,
+    `• 发「决斗 @某人」或「决斗 @某人 赌注」（${stakeRangeText}），对方 60 秒内发「接战」开打`,
     scorePrereqLine,
     bonusLine,
     '',
@@ -1081,9 +1117,9 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       targetScore = getStandalonePoints(store, sessionKey, target.id);
     }
 
-    const defaultStake = Math.max(5, Math.min(20, Math.round(Number(config?.defaultStake) || 10)));
+    const { minStake, maxStake, defaultStake } = resolveStakeConfig(config);
     const stake = challenge.stake !== null
-      ? Math.max(5, Math.min(20, Math.round(challenge.stake)))
+      ? Math.max(minStake, Math.min(maxStake, Math.round(challenge.stake)))
       : defaultStake;
     const maxHp = resolveMaxHp(config);
     const turnTimeoutMs = resolveTurnTimeoutMs(config);
@@ -1562,7 +1598,7 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.9.0',
+  version: '1.10.0',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
@@ -1572,7 +1608,7 @@ export default {
   menuGroup: '娱乐互动',
   menuAliases: ['恶魔轮盘', '轮盘', '决斗', '恶魔轮盘决斗'],
   menuCommands: [
-    { cmd: '决斗', usage: '决斗 @某人 [赌注5~20]', desc: '发起恶魔轮盘对决（默认赌 10 分，装有人品插件时掠夺今日人品分，否则走独立积分）', scope: 'group' },
+    { cmd: '决斗', usage: '决斗 @某人 [赌注]', desc: '发起恶魔轮盘对决（赌注范围可配置，默认 5~20 分 / 押 10 分；装有人品插件时掠夺今日人品分，否则走独立积分）', scope: 'group' },
     { cmd: '接战 / 拒绝 / 取消决斗', usage: '接战 / 拒绝 / 取消决斗（局内可双方「同意取消」）', desc: '应战、拒绝或撤回邀请，局内协商平局散桌', scope: 'group' },
     { cmd: '打他 / 打自己', usage: '打他 / 打自己', desc: '轮到你时开枪（空弹打自己无伤且保留回合继续行动）', scope: 'group' },
     { cmd: '使用道具', usage: '饮料 / 锯子 / 手铐 / 华子 / 逆转', desc: '开枪前直接发道具名使用（每人最多持 3 件，可连用）', scope: 'group' },
@@ -1608,14 +1644,34 @@ export default {
       description: '轮到某方超过该秒数未操作时自动判负，仅结算设定赌注的一半（默认 120 秒）。',
     },
     {
+      key: 'minStake',
+      label: '最小赌注（分）',
+      type: 'number',
+      default: DEFAULT_MIN_STAKE,
+      min: HARD_MIN_STAKE,
+      max: HARD_MAX_STAKE,
+      step: 1,
+      description: '单局允许下注的最低分数（默认 5 分，范围 1~500）。',
+    },
+    {
+      key: 'maxStake',
+      label: '最大赌注（分）',
+      type: 'number',
+      default: DEFAULT_MAX_STAKE,
+      min: HARD_MIN_STAKE,
+      max: HARD_MAX_STAKE,
+      step: 1,
+      description: '单局允许下注的最高分数（默认 20 分，范围 1~500；若小于最小赌注会自动互换）。',
+    },
+    {
       key: 'defaultStake',
       label: '默认赌注（分）',
       type: 'number',
-      default: 10,
-      min: 5,
-      max: 20,
+      default: DEFAULT_STAKE,
+      min: HARD_MIN_STAKE,
+      max: HARD_MAX_STAKE,
       step: 1,
-      description: '发起「决斗 @某人」未指定赌注时的默认押分（范围 5~20）。',
+      description: '发起「决斗 @某人」未指定赌注时的默认押分（默认 10 分，超出最小/最大赌注时自动收束至范围内）。',
     },
     {
       key: 'maxDailyPerUser',
