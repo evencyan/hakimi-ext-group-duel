@@ -1122,6 +1122,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         `👉 请 [${target.name}] 在 60 秒内发「接战」应战，或发「拒绝」认怂（发起方发「取消决斗」可撤回）`,
       ].join('\n'),
       recordToHistory: true,
+      recordUserMessage: false,
       historySummary: `恶魔轮盘发起：[${myName}] 向 [${target.name}] 发起决斗（赌注 ${stake} ${stakeUnit}）`,
     };
   }
@@ -1139,6 +1140,20 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
 
   const staleNotice = cleanupStaleMatch(store, sessionKey, Date.now(), config);
   if (staleNotice) {
+    if (/超时判负/.test(staleNotice)) {
+      const winnerMatch = /🏆 胜者：\[([^\]]+)\]/.exec(staleNotice);
+      const loserMatch = /⏱️ \[([^\]]+)\]/.exec(staleNotice);
+      const timeoutSummary = winnerMatch && loserMatch
+        ? `恶魔轮盘超时结算：[${winnerMatch[1]}] 获胜（[${loserMatch[1]}] 超时判负，折半结算）`
+        : '恶魔轮盘超时判负结算';
+      return {
+        block: true,
+        reply: staleNotice,
+        recordToHistory: true,
+        recordUserMessage: false,
+        historySummary: timeoutSummary,
+      };
+    }
     return { block: true, reply: staleNotice };
   }
 
@@ -1216,7 +1231,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
           ...introLines,
           `👉 先手：[${cur.name}]（战况图马上送到）`,
         ];
-        return { block: true, reply: lines.join('\n'), recordToHistory: true, historySummary: startSummary };
+        return { block: true, reply: lines.join('\n'), recordToHistory: true, recordUserMessage: false, historySummary: startSummary };
       }
 
       const lines = [
@@ -1226,7 +1241,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         '',
         formatStatusPanel(match),
       ];
-      return { block: true, reply: lines.join('\n'), recordToHistory: true, historySummary: startSummary };
+      return { block: true, reply: lines.join('\n'), recordToHistory: true, recordUserMessage: false, historySummary: startSummary };
     }
     return { block: false };
   }
@@ -1257,6 +1272,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       block: true,
       reply: '🛑 管理员强制中止了当前恶魔轮盘对局，不扣分',
       recordToHistory: true,
+      recordUserMessage: false,
       historySummary: `恶魔轮盘已由管理员中止：[${ap0.name}] vs [${ap1.name}]（不扣分）`,
     };
   }
@@ -1280,6 +1296,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         block: true,
         reply: '🤝 双方同意取消，本局恶魔轮盘已平局解散，不扣分',
         recordToHistory: true,
+        recordUserMessage: false,
         historySummary: `恶魔轮盘平局取消：[${cp0.name}] vs [${cp1.name}]（不扣分）`,
       };
     }
@@ -1293,6 +1310,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
         block: true,
         reply: '🤝 双方同意取消，本局恶魔轮盘已平局解散，不扣分',
         recordToHistory: true,
+        recordUserMessage: false,
         historySummary: `恶魔轮盘平局取消：[${cp0.name}] vs [${cp1.name}]（不扣分）`,
       };
     }
@@ -1314,6 +1332,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       block: true,
       reply: finishMatch(store, sessionKey, match, 1 - pIdx, `🏳️ [${loser.name}] 当场举手投降啦`),
       recordToHistory: true,
+      recordUserMessage: false,
       historySummary: `恶魔轮盘结算：[${winner.name}] 击败 [${loser.name}]（对方认输），赢得 ${stake} 分`,
     };
   }
@@ -1477,6 +1496,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       block: true,
       reply: finishMatch(store, sessionKey, match, pIdx, events.join('\n')),
       recordToHistory: true,
+      recordUserMessage: false,
       historySummary: `恶魔轮盘结算：[${me.name}] 击败 [${opp.name}]，赢得 ${stake} 分`,
     };
   }
@@ -1486,6 +1506,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       block: true,
       reply: finishMatch(store, sessionKey, match, 1 - pIdx, events.join('\n')),
       recordToHistory: true,
+      recordUserMessage: false,
       historySummary: `恶魔轮盘结算：[${opp.name}] 击败 [${me.name}]（自爆出局），赢得 ${stake} 分`,
     };
   }
@@ -1541,7 +1562,7 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.8.0',
+  version: '1.9.0',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
