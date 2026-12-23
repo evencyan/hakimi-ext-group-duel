@@ -212,8 +212,15 @@ function saveStore(store) {
   });
 }
 
-function collectKnownMembers(sessionKey) {
+function normalizeNamePriority(config) {
+  const v = String(config?.namePriority || 'group_card').trim();
+  if (v === 'remark' || v === 'group_card_then_remark' || v === 'group_card') return v;
+  return 'group_card';
+}
+
+function collectKnownMembers(sessionKey, config = null, currentSender = null) {
   const platform = detectPlatform(sessionKey);
+  const mode = normalizeNamePriority(config);
   const byId = new Map();
   const add = (uid, name, priority = 0, inCurrentSession = false) => {
     const id = String(uid ?? '').trim();
@@ -234,13 +241,22 @@ function collectKnownMembers(sessionKey) {
     }
   };
 
+  const pCurrent = mode === 'group_card_then_remark' ? 5 : 4;
+  const pSession = mode === 'group_card_then_remark' ? 4 : 3;
+  const pNick = mode === 'group_card_then_remark' ? 3 : 2;
+  const pRemark = mode === 'remark' ? 5 : (mode === 'group_card_then_remark' ? 2 : 0);
+
+  if (currentSender?.userId != null && currentSender?.name) {
+    add(currentSender.userId, currentSender.name, pCurrent, true);
+  }
+
   const sv2 = readJsonSafe(path.join(DATA_STATE_DIR, 'social-v2.json'));
   const conv = sv2?.conversations?.[sessionKey];
   if (conv) {
     for (const pool of [conv.recentMessages, conv.unread]) {
       if (!Array.isArray(pool)) continue;
       for (const m of pool) {
-        if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, 3, true);
+        if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, pSession, true);
       }
     }
   }
@@ -257,7 +273,7 @@ function collectKnownMembers(sessionKey) {
   const luck = readJsonSafe(LUCK_STORE_FILE);
   if (luck?.groups?.[sessionKey]?.entries) {
     for (const item of Object.values(luck.groups[sessionKey].entries)) {
-      if (item && item.id) add(item.id, item.name, 2, true);
+      if (item && item.id) add(item.id, item.name, 1, true);
     }
   }
   const cc = readJsonSafe(path.join(DATA_STATE_DIR, 'contacts-cache.json'));
@@ -265,28 +281,29 @@ function collectKnownMembers(sessionKey) {
     for (const f of cc.friends) {
       if (!f || f.user_id == null) continue;
       if (f.platform && String(f.platform).toLowerCase() !== platform) continue;
-      if (f.remark) add(f.user_id, f.remark, 2, false);
-      if (f.nickname) add(f.user_id, f.nickname, 1, false);
+      if (pRemark > 0 && f.remark) add(f.user_id, f.remark, pRemark, false);
+      if (f.nickname) add(f.user_id, f.nickname, pNick, false);
     }
   }
   return byId;
 }
 
-function resolveDisplayName(sessionKey, userId) {
+function resolveDisplayName(sessionKey, userId, config = null, senderName = '') {
   const uid = String(userId ?? '').trim();
   if (!uid) return '匿名群友';
-  const members = collectKnownMembers(sessionKey);
+  const currentSender = senderName ? { userId: uid, name: senderName } : null;
+  const members = collectKnownMembers(sessionKey, config, currentSender);
   return members.get(uid)?.primaryName || uid;
 }
 
-function resolveMemberTarget(rawTarget, sessionKey) {
+function resolveMemberTarget(rawTarget, sessionKey, config = null) {
   const cleaned = String(rawTarget || '').trim().replace(/^[@＠]+/, '').trim();
   if (!cleaned) return { ok: false, error: '请先 @一位群友再发起决斗哦' };
   if (/^\d{5,20}$/.test(cleaned) || /^wxid_[a-zA-Z0-9_-]+$/.test(cleaned)) {
-    const members = collectKnownMembers(sessionKey);
+    const members = collectKnownMembers(sessionKey, config);
     return { ok: true, id: cleaned, name: members.get(cleaned)?.primaryName || cleaned };
   }
-  const members = collectKnownMembers(sessionKey);
+  const members = collectKnownMembers(sessionKey, config);
   const lower = cleaned.toLowerCase();
   const exact = [];
   const partial = [];
@@ -1034,13 +1051,13 @@ function buildRulesText(config) {
   ].join('\n');
 }
 
-function handleBoard(store, sessionKey) {
+function handleBoard(store, sessionKey, config = null) {
   const g = store.stats[sessionKey];
   const list = Object.values(g || {});
   if (list.length === 0) {
     return '本群还没打过恶魔轮盘呢，发「决斗 @某人」来开第一枪吧';
   }
-  const members = collectKnownMembers(sessionKey);
+  const members = collectKnownMembers(sessionKey, config);
   for (const r of list) {
     const fresh = members.get(r.id)?.primaryName;
     if (fresh) r.name = fresh;
@@ -1061,7 +1078,7 @@ function handleBoard(store, sessionKey) {
   return lines.join('\n');
 }
 
-function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, log }) {
+function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner, text, config, log }) {
   const clean = stripLeadingBotMention(text);
   if (!clean) return { block: false };
 
@@ -1077,7 +1094,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
   }
   if (/^决斗榜$/i.test(clean)) {
     if (kind !== 'group') return { block: true, reply: '恶魔轮盘战绩榜只在群聊里统计哦' };
-    return { block: true, reply: handleBoard(store, sessionKey) };
+    return { block: true, reply: handleBoard(store, sessionKey, config) };
   }
 
   // 1. 发起决斗
@@ -1094,7 +1111,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       return { block: true, reply: staleNotice ? `${staleNotice}\n\n${msg}` : msg };
     }
 
-    const target = resolveMemberTarget(challenge.targetRaw, sessionKey);
+    const target = resolveMemberTarget(challenge.targetRaw, sessionKey, config);
     if (!target.ok) {
       return { block: true, reply: staleNotice ? `${staleNotice}\n\n${target.error}` : target.error };
     }
@@ -1118,7 +1135,7 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
       return { block: true, reply: `[${target.name}] 今天已经打满 ${maxDaily} 局啦，放过人家吧` };
     }
 
-    const myName = resolveDisplayName(sessionKey, uid);
+    const myName = resolveDisplayName(sessionKey, uid, config, senderName);
     const useLuckMode = isDailyLuckInstalled();
     let myScore;
     let targetScore;
@@ -1617,7 +1634,7 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.10.1',
+  version: '1.10.2',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
@@ -1701,6 +1718,18 @@ export default {
       max: 30,
       step: 1,
       description: '限制每人每天可参与的决斗次数，防止反复刷分。',
+    },
+    {
+      key: 'namePriority',
+      label: '成员显示名优先策略',
+      type: 'select',
+      default: 'group_card',
+      options: [
+        { value: 'group_card', label: '仅群名片 / QQ 昵称（默认，不读取好友备注防泄露）' },
+        { value: 'group_card_then_remark', label: '优先群名片 / QQ 昵称，查不到时回退好友备注' },
+        { value: 'remark', label: '优先好友备注，查不到时回退群名片 / QQ 昵称' },
+      ],
+      description: '控制决斗播报与战绩榜显示成员名字的优先级；默认不读取机器人好友备注，避免在群聊暴露私密备注名。',
     },
   ],
 
