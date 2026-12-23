@@ -624,8 +624,8 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
         cur,
         winnerIdx,
         `⏱️ [${loser.name}] 超过 ${sec} 秒没操作，自动按超时判负（折半结算）`,
-        { stakeOverride: halfStake, timeoutHalf: true },
-      );
+        { stakeOverride: halfStake, timeoutHalf: true, summaryTag: '超时折半' },
+      ).reply;
     }
 
     if (notice && groupId && readOneBotHttpConfig().httpUrl) {
@@ -850,7 +850,7 @@ function recordStats(store, sessionKey, winner, loser, actualLost) {
   ls.lost += actualLost;
 }
 
-function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOverride = null, timeoutHalf = false } = {}) {
+function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOverride = null, timeoutHalf = false, summaryTag = '' } = {}) {
   clearMatchTimer(sessionKey);
   const winner = match.players[winnerIdx];
   const loser = match.players[1 - winnerIdx];
@@ -866,11 +866,15 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
   saveStore(store);
 
   const unitName = isStandalone ? '决斗积分' : '今日人品';
+  const unitShort = isStandalone ? '积分' : '人品分';
   const scoreCap = isStandalone ? MAX_STANDALONE_POINTS : MAX_LUCK_SCORE;
   const lines = [
     reasonLine,
     '',
     `🏆 胜者：[${winner.name}]`,
+  ];
+  const summaryParts = [
+    `恶魔轮盘结算：[${winner.name}] 击败 [${loser.name}]${summaryTag ? `（${summaryTag}）` : ''}`,
   ];
   if (transfer.applied) {
     const halfTag = timeoutHalf ? `（超时折半：原赌注 ${match.stake} 分 → 结算 ${effectiveStake} 分）` : '';
@@ -893,12 +897,24 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
       if (transfer.clearedDebt) {
         lines.push(`✨ [${winner.name}] 成功还清欠债，重回正数啦！`);
       }
+      const gainSeg = transfer.actualGain < transfer.actualLost
+        ? `掠夺 ${transfer.actualLost} ${unitShort}（实际入账 +${transfer.actualGain}）`
+        : `掠夺 ${transfer.actualLost} ${unitShort}`;
+      summaryParts.push(gainSeg);
+      if (transfer.comebackBonus > 0) {
+        summaryParts.push(`触发负债翻盘还债补贴额外 +${transfer.comebackBonus} 分`);
+      }
+      summaryParts.push(`${winner.name} ${transfer.wBefore}→${transfer.wAfter}，${loser.name} ${transfer.lBefore}→${transfer.lAfter}`);
     } else if (transfer.hitFloor) {
       lines.push(`💸 [${loser.name}] ${unitName}已经跌穿地心（${MIN_LUCK_SCORE} 分 · 负满格），连欠条都打不动了${halfTag}`);
+      summaryParts.push(`[${loser.name}] 已跌至底线 ${MIN_LUCK_SCORE} 分未再扣分`);
     }
     if (transfer.kingNotice) lines.push('', transfer.kingNotice);
   }
-  return lines.join('\n');
+  return {
+    reply: lines.join('\n'),
+    summary: summaryParts.join('，'),
+  };
 }
 
 function cleanupStaleMatch(store, sessionKey, now = Date.now(), config = null) {
@@ -908,7 +924,11 @@ function cleanupStaleMatch(store, sessionKey, now = Date.now(), config = null) {
     clearMatchTimer(sessionKey);
     delete store.active[sessionKey];
     saveStore(store);
-    return `⏱️ 上一局 [${match.players[0].name}] 发起的决斗超过 60 秒没人接战，已自动取消`;
+    return {
+      reply: `⏱️ 上一局 [${match.players[0].name}] 发起的决斗超过 60 秒没人接战，已自动取消`,
+      summary: '',
+      isTimeoutSettle: false,
+    };
   }
   const turnMs = getMatchTurnTimeoutMs(match, config);
   if (match.status === 'playing' && now - match.updatedAt > turnMs) {
@@ -916,15 +936,19 @@ function cleanupStaleMatch(store, sessionKey, now = Date.now(), config = null) {
     const winnerIdx = 1 - loserIdx;
     const loser = match.players[loserIdx];
     const halfStake = Math.max(1, Math.floor((Number(match.stake) || 10) / 2));
-    const msg = finishMatch(
+    const finished = finishMatch(
       store,
       sessionKey,
       match,
       winnerIdx,
       `⏱️ [${loser.name}] 磨蹭超过 ${Math.round(turnMs / 1000)} 秒没操作，自动按超时判负（折半结算）`,
-      { stakeOverride: halfStake, timeoutHalf: true },
+      { stakeOverride: halfStake, timeoutHalf: true, summaryTag: '超时折半' },
     );
-    return msg;
+    return {
+      reply: finished.reply,
+      summary: finished.summary,
+      isTimeoutSettle: true,
+    };
   }
   return null;
 }
@@ -1062,7 +1086,8 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
     if (kind !== 'group') {
       return { block: true, reply: '决斗要在群里打才有围观的乐子嘛，去群里 @人开打吧' };
     }
-    const staleNotice = cleanupStaleMatch(store, sessionKey);
+    const stale = cleanupStaleMatch(store, sessionKey);
+    const staleNotice = stale?.reply || '';
     if (store.active[sessionKey]) {
       const m = store.active[sessionKey];
       const msg = `本群正在进行 [${m.players[0].name}] vs [${m.players[1].name}] 的对局，等这局打完再排吧`;
@@ -1174,23 +1199,18 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
     || ITEM_ALIASES.has(clean);
   if (!isWaitingCmd && !isPlayingCmd) return { block: false };
 
-  const staleNotice = cleanupStaleMatch(store, sessionKey, Date.now(), config);
-  if (staleNotice) {
-    if (/超时判负/.test(staleNotice)) {
-      const winnerMatch = /🏆 胜者：\[([^\]]+)\]/.exec(staleNotice);
-      const loserMatch = /⏱️ \[([^\]]+)\]/.exec(staleNotice);
-      const timeoutSummary = winnerMatch && loserMatch
-        ? `恶魔轮盘超时结算：[${winnerMatch[1]}] 获胜（[${loserMatch[1]}] 超时判负，折半结算）`
-        : '恶魔轮盘超时判负结算';
+  const stale = cleanupStaleMatch(store, sessionKey, Date.now(), config);
+  if (stale?.reply) {
+    if (stale.isTimeoutSettle) {
       return {
         block: true,
-        reply: staleNotice,
+        reply: stale.reply,
         recordToHistory: true,
         recordUserMessage: false,
-        historySummary: timeoutSummary,
+        historySummary: stale.summary || '恶魔轮盘超时判负结算',
       };
     }
-    return { block: true, reply: staleNotice };
+    return { block: true, reply: stale.reply };
   }
 
   if (/^规则$/i.test(clean)) {
@@ -1361,15 +1381,14 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
   }
 
   if (/^认输$/i.test(clean)) {
-    const winner = match.players[1 - pIdx];
     const loser = match.players[pIdx];
-    const stake = match.stake;
+    const finished = finishMatch(store, sessionKey, match, 1 - pIdx, `🏳️ [${loser.name}] 当场举手投降啦`, { summaryTag: '对方认输' });
     return {
       block: true,
-      reply: finishMatch(store, sessionKey, match, 1 - pIdx, `🏳️ [${loser.name}] 当场举手投降啦`),
+      reply: finished.reply,
       recordToHistory: true,
       recordUserMessage: false,
-      historySummary: `恶魔轮盘结算：[${winner.name}] 击败 [${loser.name}]（对方认输），赢得 ${stake} 分`,
+      historySummary: finished.summary,
     };
   }
 
@@ -1527,23 +1546,23 @@ function handleDuelMessage({ sessionKey, kind, userId, isOwner, text, config, lo
 
   // 胜负判定
   if (opp.hp <= 0) {
-    const stake = match.stake;
+    const finished = finishMatch(store, sessionKey, match, pIdx, events.join('\n'));
     return {
       block: true,
-      reply: finishMatch(store, sessionKey, match, pIdx, events.join('\n')),
+      reply: finished.reply,
       recordToHistory: true,
       recordUserMessage: false,
-      historySummary: `恶魔轮盘结算：[${me.name}] 击败 [${opp.name}]，赢得 ${stake} 分`,
+      historySummary: finished.summary,
     };
   }
   if (me.hp <= 0) {
-    const stake = match.stake;
+    const finished = finishMatch(store, sessionKey, match, 1 - pIdx, events.join('\n'), { summaryTag: '自爆出局' });
     return {
       block: true,
-      reply: finishMatch(store, sessionKey, match, 1 - pIdx, events.join('\n')),
+      reply: finished.reply,
       recordToHistory: true,
       recordUserMessage: false,
-      historySummary: `恶魔轮盘结算：[${opp.name}] 击败 [${me.name}]（自爆出局），赢得 ${stake} 分`,
+      historySummary: finished.summary,
     };
   }
 
@@ -1598,7 +1617,7 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.10.0',
+  version: '1.10.1',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
