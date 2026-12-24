@@ -1764,7 +1764,7 @@ export default {
   author: 'evencyan',
   license: 'MIT',
   homepage: 'https://github.com/evencyan/hakimi-ext-group-duel',
-  module: 'behavior',
+  module: 'daily',
   tags: ['娱乐', '游戏', '决斗', '轮盘', '人品联动'],
   menuGroup: '娱乐互动',
   menuAliases: ['恶魔轮盘', '轮盘', '决斗', '恶魔轮盘决斗'],
