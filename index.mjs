@@ -218,7 +218,7 @@ function normalizeNamePriority(config) {
   return 'group_card';
 }
 
-const ADMIN_ABORT_CMD_RE = /^(?:强制(?:结束|终止)(?:决斗|轮盘)?|(?:结束|终止)(?:决斗|轮盘))$/i;
+const ADMIN_ABORT_CMD_RE = /^结束决斗$/i;
 
 async function fetchLiveGroupMembers(getGroupMembers) {
   if (typeof getGroupMembers !== 'function') return [];
@@ -1083,7 +1083,7 @@ function buildRulesText(config) {
     `• 负债翻盘回血：开局负分的一方赢下对局时，若结算后仍未回正，额外获赠 +${DEBT_COMEBACK_BONUS} 分还债补贴（最高补至 0 分）`,
     `• 单回合 ${turnSec} 秒未操作：自动判超时负，只结算设定赌注的一半`,
     '• 双方协商平局：发「取消决斗」，对方 30 秒内回复「同意取消」即散桌不扣分',
-    '• 管理员可随时发「结束决斗」或「终止决斗」强制中止（不扣分）；随时可发「道具」「战局」「决斗榜」',
+    '• 管理员可随时发「结束决斗」强制中止（不扣分）；随时可发「道具」「战局」「决斗榜」',
   ].join('\n');
 }
 
@@ -1713,7 +1713,7 @@ export default {
     { cmd: '打他 / 打自己', usage: '打他 / 打自己', desc: '轮到你时开枪（空弹打自己无伤且保留回合继续行动）', scope: 'group' },
     { cmd: '使用道具', usage: '饮料 / 锯子 / 手铐 / 华子 / 逆转', desc: '开枪前直接发道具名使用（每人最多持 3 件，可连用）', scope: 'group' },
     { cmd: '决斗规则 / 决斗榜', usage: '决斗规则 / 道具说明 / 战局 / 催一下 / 认输 / 决斗榜', desc: '查看规则、道具、当前战况图或本群战绩榜（局内可简发「规则」「道具」）', scope: 'group' },
-    { cmd: '结束决斗 / 终止决斗', usage: '结束决斗 / 终止决斗 / 强制结束', desc: '管理员（或群管理）强制中止本群当前恶魔轮盘对局（不扣分）', scope: 'group', ownerOnly: true },
+    { cmd: '结束决斗', usage: '结束决斗', desc: '管理员（或群管理）强制中止本群当前恶魔轮盘对局（不扣分）', scope: 'group', ownerOnly: true },
   ],
   settings: [
     {
