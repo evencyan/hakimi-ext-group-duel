@@ -137,11 +137,11 @@ function resolveCanonicalUserKey(sessionKey, userId, config = null) {
 }
 
 const ITEMS = Object.freeze({
-  drink: { id: 'drink', name: '饮料', icon: '🍺', desc: '退掉并丢弃枪膛最前面这 1 发子弹（不放回），同时公开它是实弹还是空弹' },
-  saw: { id: 'saw', name: '锯子', icon: '🪚', desc: '锯短枪管，使本发实弹伤害变为 2 血（不可叠加，开完这一枪失效）' },
-  cuffs: { id: 'cuffs', name: '手铐', icon: '⛓️', desc: '铐住对手，跳过对方下一回合让你连动（不能连铐）' },
-  cig: { id: 'cig', name: '华子', icon: '🚬', desc: '立刻回复 1 点血量（不超过血量上限）' },
-  inverter: { id: 'inverter', name: '逆转', icon: '🔄', desc: '把枪膛最前面这 1 发子弹的属性反转（实弹↔空弹，战局不泄露结果）' },
+  drink: { code: 'drink', name: '饮料', icon: '🍺', desc: '退掉并丢弃枪膛最前面这 1 发子弹（不放回），同时公开它是实弹还是空弹' },
+  saw: { code: 'saw', name: '锯子', icon: '🪚', desc: '锯短枪管，使本发实弹伤害变为 2 血（不可叠加，开完这一枪失效）' },
+  cuffs: { code: 'cuffs', name: '手铐', icon: '⛓️', desc: '铐住对手，跳过对方下一回合让你连动（不能连铐）' },
+  cig: { code: 'cig', name: '华子', icon: '🚬', desc: '立刻回复 1 点血量（不超过血量上限）' },
+  inverter: { code: 'inverter', name: '逆转', icon: '🔄', desc: '把枪膛最前面这 1 发子弹的属性反转（实弹↔空弹，战局不泄露结果）' },
 });
 const ITEM_KEYS = Object.keys(ITEMS);
 
