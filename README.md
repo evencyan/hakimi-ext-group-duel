@@ -1,4 +1,4 @@
-# 恶魔轮盘决斗 (`group-duel`)
+# 恶魔轮盘 (`group-duel`)
 
 适用于 **AGY哈基米控制台 · HAKIMI☆PARA** 的 0-Token 群聊双人恶魔轮盘（Buckshot Roulette）博弈插件。
 
