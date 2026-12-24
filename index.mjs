@@ -218,7 +218,31 @@ function normalizeNamePriority(config) {
   return 'group_card';
 }
 
-function collectKnownMembers(sessionKey, config = null, currentSender = null) {
+const ADMIN_ABORT_CMD_RE = /^(?:强制(?:结束|终止)(?:决斗|轮盘)?|(?:结束|终止)(?:决斗|轮盘))$/i;
+
+async function fetchLiveGroupMembers(getGroupMembers) {
+  if (typeof getGroupMembers !== 'function') return [];
+  try {
+    const list = await getGroupMembers();
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function isGroupAdminMember(liveMembers, uid) {
+  if (!uid || !Array.isArray(liveMembers) || liveMembers.length === 0) return false;
+  for (const m of liveMembers) {
+    if (!m || typeof m !== 'object') continue;
+    const mid = String(m.userId ?? m.user_id ?? m.id ?? '').trim();
+    if (mid !== uid) continue;
+    const role = String(m.role ?? m.groupRole ?? '').trim().toLowerCase();
+    if (role === 'admin' || role === 'owner') return true;
+  }
+  return false;
+}
+
+function collectKnownMembers(sessionKey, config = null, currentSender = null, liveMembers = null) {
   const platform = detectPlatform(sessionKey);
   const mode = normalizeNamePriority(config);
   const byId = new Map();
@@ -248,6 +272,18 @@ function collectKnownMembers(sessionKey, config = null, currentSender = null) {
 
   if (currentSender?.userId != null && currentSender?.name) {
     add(currentSender.userId, currentSender.name, pCurrent, true);
+  }
+
+  if (Array.isArray(liveMembers)) {
+    for (const m of liveMembers) {
+      if (!m || typeof m !== 'object') continue;
+      const mid = m.userId ?? m.user_id ?? m.id;
+      if (mid == null) continue;
+      const card = String(m.card ?? m.groupCard ?? m.displayName ?? m.name ?? '').trim();
+      const nick = String(m.nickname ?? m.nick ?? '').trim();
+      if (card) add(mid, card, pSession, true);
+      if (nick) add(mid, nick, pNick, true);
+    }
   }
 
   const sv2 = readJsonSafe(path.join(DATA_STATE_DIR, 'social-v2.json'));
@@ -288,22 +324,22 @@ function collectKnownMembers(sessionKey, config = null, currentSender = null) {
   return byId;
 }
 
-function resolveDisplayName(sessionKey, userId, config = null, senderName = '') {
+function resolveDisplayName(sessionKey, userId, config = null, senderName = '', liveMembers = null) {
   const uid = String(userId ?? '').trim();
   if (!uid) return '匿名群友';
   const currentSender = senderName ? { userId: uid, name: senderName } : null;
-  const members = collectKnownMembers(sessionKey, config, currentSender);
+  const members = collectKnownMembers(sessionKey, config, currentSender, liveMembers);
   return members.get(uid)?.primaryName || uid;
 }
 
-function resolveMemberTarget(rawTarget, sessionKey, config = null) {
+function resolveMemberTarget(rawTarget, sessionKey, config = null, liveMembers = null) {
   const cleaned = String(rawTarget || '').trim().replace(/^[@＠]+/, '').trim();
   if (!cleaned) return { ok: false, error: '请先 @一位群友再发起决斗哦' };
   if (/^\d{5,20}$/.test(cleaned) || /^wxid_[a-zA-Z0-9_-]+$/.test(cleaned)) {
-    const members = collectKnownMembers(sessionKey, config);
+    const members = collectKnownMembers(sessionKey, config, null, liveMembers);
     return { ok: true, id: cleaned, name: members.get(cleaned)?.primaryName || cleaned };
   }
-  const members = collectKnownMembers(sessionKey, config);
+  const members = collectKnownMembers(sessionKey, config, null, liveMembers);
   const lower = cleaned.toLowerCase();
   const exact = [];
   const partial = [];
@@ -1047,17 +1083,17 @@ function buildRulesText(config) {
     `• 负债翻盘回血：开局负分的一方赢下对局时，若结算后仍未回正，额外获赠 +${DEBT_COMEBACK_BONUS} 分还债补贴（最高补至 0 分）`,
     `• 单回合 ${turnSec} 秒未操作：自动判超时负，只结算设定赌注的一半`,
     '• 双方协商平局：发「取消决斗」，对方 30 秒内回复「同意取消」即散桌不扣分',
-    '• 管理员可随时发「结束决斗」强制中止（不扣分）；随时可发「道具」「战局」「决斗榜」',
+    '• 管理员可随时发「结束决斗」或「终止决斗」强制中止（不扣分）；随时可发「道具」「战局」「决斗榜」',
   ].join('\n');
 }
 
-function handleBoard(store, sessionKey, config = null) {
+function handleBoard(store, sessionKey, config = null, liveMembers = null) {
   const g = store.stats[sessionKey];
   const list = Object.values(g || {});
   if (list.length === 0) {
     return '本群还没打过恶魔轮盘呢，发「决斗 @某人」来开第一枪吧';
   }
-  const members = collectKnownMembers(sessionKey, config);
+  const members = collectKnownMembers(sessionKey, config, null, liveMembers);
   for (const r of list) {
     const fresh = members.get(r.id)?.primaryName;
     if (fresh) r.name = fresh;
@@ -1078,7 +1114,7 @@ function handleBoard(store, sessionKey, config = null) {
   return lines.join('\n');
 }
 
-function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner, text, config, log }) {
+async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner, text, config, log, getGroupMembers }) {
   const clean = stripLeadingBotMention(text);
   if (!clean) return { block: false };
 
@@ -1094,7 +1130,34 @@ function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner, text
   }
   if (/^决斗榜$/i.test(clean)) {
     if (kind !== 'group') return { block: true, reply: '恶魔轮盘战绩榜只在群聊里统计哦' };
-    return { block: true, reply: handleBoard(store, sessionKey, config) };
+    const liveMembers = await fetchLiveGroupMembers(getGroupMembers);
+    return { block: true, reply: handleBoard(store, sessionKey, config, liveMembers) };
+  }
+
+  // 0. 管理员强制中止指令（支持机器人管理员与本群管理员/群主，等待或进行中均可生效）
+  if (kind === 'group' && ADMIN_ABORT_CMD_RE.test(clean)) {
+    const liveMembers = isOwner ? [] : await fetchLiveGroupMembers(getGroupMembers);
+    const canAdminAbort = Boolean(isOwner) || isGroupAdminMember(liveMembers, uid);
+    const activeMatch = store.active[sessionKey];
+    if (!canAdminAbort) {
+      if (!activeMatch) return { block: false };
+      return { block: true, reply: '强制中止只有管理员能用哦，选手想平局散场可以发「取消决斗」让对方回复「同意取消」，或发「认输」' };
+    }
+    if (!activeMatch) {
+      return { block: true, reply: '当前本群没有正在进行的恶魔轮盘对局哦' };
+    }
+    clearMatchTimer(sessionKey);
+    const [ap0, ap1] = activeMatch.players;
+    const phaseLabel = activeMatch.status === 'waiting' ? '决斗邀请' : '恶魔轮盘对局';
+    delete store.active[sessionKey];
+    saveStore(store);
+    return {
+      block: true,
+      reply: `🛑 管理员强制中止了当前${phaseLabel}（[${ap0.name}] vs [${ap1.name}]），不扣分`,
+      recordToHistory: true,
+      recordUserMessage: false,
+      historySummary: `恶魔轮盘已由管理员中止：[${ap0.name}] vs [${ap1.name}]（不扣分）`,
+    };
   }
 
   // 1. 发起决斗
@@ -1111,7 +1174,8 @@ function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner, text
       return { block: true, reply: staleNotice ? `${staleNotice}\n\n${msg}` : msg };
     }
 
-    const target = resolveMemberTarget(challenge.targetRaw, sessionKey, config);
+    const liveMembers = await fetchLiveGroupMembers(getGroupMembers);
+    const target = resolveMemberTarget(challenge.targetRaw, sessionKey, config, liveMembers);
     if (!target.ok) {
       return { block: true, reply: staleNotice ? `${staleNotice}\n\n${target.error}` : target.error };
     }
@@ -1135,7 +1199,7 @@ function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner, text
       return { block: true, reply: `[${target.name}] 今天已经打满 ${maxDaily} 局啦，放过人家吧` };
     }
 
-    const myName = resolveDisplayName(sessionKey, uid, config, senderName);
+    const myName = resolveDisplayName(sessionKey, uid, config, senderName, liveMembers);
     const useLuckMode = isDailyLuckInstalled();
     let myScore;
     let targetScore;
@@ -1634,7 +1698,7 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.10.2',
+  version: '1.11.0',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
@@ -1649,7 +1713,7 @@ export default {
     { cmd: '打他 / 打自己', usage: '打他 / 打自己', desc: '轮到你时开枪（空弹打自己无伤且保留回合继续行动）', scope: 'group' },
     { cmd: '使用道具', usage: '饮料 / 锯子 / 手铐 / 华子 / 逆转', desc: '开枪前直接发道具名使用（每人最多持 3 件，可连用）', scope: 'group' },
     { cmd: '决斗规则 / 决斗榜', usage: '决斗规则 / 道具说明 / 战局 / 催一下 / 认输 / 决斗榜', desc: '查看规则、道具、当前战况图或本群战绩榜（局内可简发「规则」「道具」）', scope: 'group' },
-    { cmd: '结束决斗', usage: '结束决斗', desc: '管理员强制中止本群当前恶魔轮盘对局（不扣分）', scope: 'group', ownerOnly: true },
+    { cmd: '结束决斗 / 终止决斗', usage: '结束决斗 / 终止决斗 / 强制结束', desc: '管理员（或群管理）强制中止本群当前恶魔轮盘对局（不扣分）', scope: 'group', ownerOnly: true },
   ],
   settings: [
     {
