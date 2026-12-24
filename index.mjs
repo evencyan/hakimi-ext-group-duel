@@ -61,6 +61,80 @@ const BOT_META_TTL_MS = 30_000;
 const activeTimers = new Map();
 let luckDetectCache = { checkedAt: 0, available: false };
 let botMetaCache = { checkedAt: 0, selfIds: new Set(), nameHints: ['猫猫', '小猫'] };
+let identityMapCache = { checkedAt: 0, wxToQq: new Map() };
+
+function loadCrossPlatformIdentityMap() {
+  const now = Date.now();
+  if (identityMapCache.checkedAt > 0 && (now - identityMapCache.checkedAt) < LUCK_DETECT_TTL_MS) {
+    return identityMapCache.wxToQq;
+  }
+  const wxToQq = new Map();
+  const cfg = readJsonSafe(BRIDGE_CONFIG_FILE) || {};
+  const idMapRaw = readJsonSafe(path.join(DATA_STATE_DIR, 'wechat-id-map.json')) || {};
+  const idEntries = (idMapRaw.entries && typeof idMapRaw.entries === 'object') ? idMapRaw.entries : idMapRaw;
+
+  const collectWxTokens = (rawRef) => {
+    const clean = String(rawRef ?? '').trim().replace(/^wechat:(?:private:)?/i, '').replace(/^private:/i, '').trim();
+    const out = new Set();
+    if (!clean) return out;
+    out.add(clean);
+    out.add(clean.toLowerCase());
+    if (idEntries && typeof idEntries === 'object') {
+      for (const [k, entry] of Object.entries(idEntries)) {
+        if (!entry || typeof entry !== 'object' || entry.is_group === true || String(k).startsWith('g:')) continue;
+        const cands = [entry.id, entry.wxid, entry.wechatId, entry.key, entry.raw_id, entry.rawId, entry.remark, entry.name]
+          .map((v) => String(v ?? '').trim())
+          .filter(Boolean);
+        if (cands.some((c) => c === clean || c.toLowerCase() === clean.toLowerCase())) {
+          for (const c of cands) {
+            out.add(c);
+            out.add(c.toLowerCase());
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  const bind = (qqRaw, wxRaw) => {
+    const qq = String(qqRaw ?? '').trim().replace(/^qq:(?:private:)?/i, '').replace(/^private:/i, '').trim();
+    if (!/^\d{4,20}$/.test(qq)) return;
+    for (const tok of collectWxTokens(wxRaw)) {
+      if (!wxToQq.has(tok)) wxToQq.set(tok, qq);
+    }
+  };
+
+  if (cfg.ownerQQ && cfg.wechat?.ownerWechatId) {
+    bind(cfg.ownerQQ, cfg.wechat.ownerWechatId);
+  }
+  if (Array.isArray(cfg.socialV2?.identityLinks)) {
+    for (const link of cfg.socialV2.identityLinks) {
+      if (link && link.enabled !== false) bind(link.qq ?? link.qqId, link.wechat ?? link.wechatId ?? link.wx);
+    }
+  }
+  if (Array.isArray(cfg.socialV2?.memoryV2?.linkedGroups)) {
+    for (const grp of cfg.socialV2.memoryV2.linkedGroups) {
+      if (!grp || grp.enabled === false || !Array.isArray(grp.memberAliases)) continue;
+      for (const a of grp.memberAliases) {
+        if (a && a.qqUserId && a.wxUserId) bind(a.qqUserId, a.wxUserId);
+      }
+    }
+  }
+  identityMapCache = { checkedAt: now, wxToQq };
+  return wxToQq;
+}
+
+function resolveCanonicalUserKey(sessionKey, userId, config = null) {
+  const platform = detectPlatform(sessionKey);
+  const uid = String(userId ?? '').trim();
+  if (!uid) return `${platform}:`;
+  if (config?.syncCrossPlatformIdentity !== false && platform === 'wechat') {
+    const wxToQq = loadCrossPlatformIdentityMap();
+    const qqUid = wxToQq.get(uid) || wxToQq.get(uid.toLowerCase());
+    if (qqUid) return `qq:${qqUid}`;
+  }
+  return `${platform}:${uid}`;
+}
 
 const ITEMS = Object.freeze({
   drink: { id: 'drink', name: '饮料', icon: '🍺', desc: '退掉并丢弃枪膛最前面这 1 发子弹（不放回），同时公开它是实弹还是空弹' },
@@ -411,12 +485,13 @@ function getTierLabel(score) {
   return score > 100 ? '超神' : '正常';
 }
 
-function getTodayLuckScore(sessionKey, userId) {
+function getTodayLuckScore(sessionKey, userId, config = null) {
   const today = getBeijingDateKey();
   const luck = readJsonSafe(LUCK_STORE_FILE);
   if (!luck || luck.date !== today) return null;
   const platform = detectPlatform(sessionKey);
-  const rec = luck.users?.[`${platform}:${String(userId)}`];
+  const canonKey = resolveCanonicalUserKey(sessionKey, userId, config);
+  const rec = luck.users?.[canonKey] || luck.users?.[`${platform}:${String(userId)}`];
   if (!rec || !Number.isFinite(Number(rec.score))) return null;
   return Number(rec.score);
 }
@@ -440,15 +515,17 @@ function recalcLuckKing(grp) {
   grp.kingScore = list[0].score;
 }
 
-function transferLuckPoints(sessionKey, winner, loser, stake) {
+function transferLuckPoints(sessionKey, winner, loser, stake, config = null) {
   const today = getBeijingDateKey();
   const luck = readJsonSafe(LUCK_STORE_FILE);
   if (!luck || luck.date !== today) {
     return { applied: false, reason: '今日人品数据已跨日刷新' };
   }
   const platform = detectPlatform(sessionKey);
-  const wKey = `${platform}:${winner.id}`;
-  const lKey = `${platform}:${loser.id}`;
+  const wCanon = resolveCanonicalUserKey(sessionKey, winner.id, config);
+  const lCanon = resolveCanonicalUserKey(sessionKey, loser.id, config);
+  const wKey = luck.users?.[wCanon] ? wCanon : `${platform}:${winner.id}`;
+  const lKey = luck.users?.[lCanon] ? lCanon : `${platform}:${loser.id}`;
   const wUser = luck.users?.[wKey];
   const lUser = luck.users?.[lKey];
   if (!wUser || !lUser) {
@@ -1206,8 +1283,8 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     let scoreMode = 'luck';
 
     if (useLuckMode) {
-      myScore = getTodayLuckScore(sessionKey, uid);
-      targetScore = getTodayLuckScore(sessionKey, target.id);
+      myScore = getTodayLuckScore(sessionKey, uid, config);
+      targetScore = getTodayLuckScore(sessionKey, target.id, config);
       if (myScore === null || targetScore === null) {
         const missing = [];
         if (myScore === null) missing.push(myName);
@@ -1682,7 +1759,7 @@ export default {
   id: 'group-duel',
   name: '恶魔轮盘决斗',
   capsuleLabel: '恶魔轮盘决斗',
-  version: '1.11.0',
+  version: '1.12.0',
   description: '0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。',
   author: 'evencyan',
   license: 'MIT',
@@ -1778,6 +1855,13 @@ export default {
         { value: 'remark', label: '优先好友备注，查不到时回退群名片 / QQ 昵称' },
       ],
       description: '控制决斗播报与战绩榜显示成员名字的优先级；默认不读取机器人好友备注，避免在群聊暴露私密备注名。',
+    },
+    {
+      key: 'syncCrossPlatformIdentity',
+      label: '跨平台（QQ ↔ 微信）同步人品分联动',
+      type: 'boolean',
+      default: true,
+      description: '读取控制台的主人双端绑定、identityLinks 与联动群 memberAliases，使已绑定的微信账号与 QQ 账号共享同一份今日人品分。',
     },
   ],
 

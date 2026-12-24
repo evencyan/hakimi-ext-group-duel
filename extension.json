@@ -1,7 +1,7 @@
 {
   "id": "group-duel",
   "name": "恶魔轮盘决斗",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。",
   "module": "behavior",
   "capsuleId": "group-duel",
