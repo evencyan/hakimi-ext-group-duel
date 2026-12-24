@@ -1275,8 +1275,8 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
   if (!match) return { block: false };
 
   // 先检查是否已超时（如果是对局相关词才触发播报，避免普通聊天被误打断）
-  const isWaitingCmd = /^(?:接战|拒绝|取消决斗|结束决斗|规则|道具)$/i.test(clean);
-  const isPlayingCmd = /^(?:打他|打自己|认输|战局|催一下|结束决斗|取消决斗|同意取消|规则|道具)$/i.test(clean)
+  const isWaitingCmd = /^(?:接战|拒绝|取消决斗|规则|道具)$/i.test(clean);
+  const isPlayingCmd = /^(?:打他|打自己|认输|战局|催一下|取消决斗|同意取消|规则|道具)$/i.test(clean)
     || ITEM_ALIASES.has(clean);
   if (!isWaitingCmd && !isPlayingCmd) return { block: false };
 
@@ -1305,7 +1305,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
 
   // 2. 等待应战阶段
   if (match.status === 'waiting') {
-    if (/^(?:取消决斗|结束决斗)$/i.test(clean)) {
+    if (/^取消决斗$/i.test(clean)) {
       if (pIdx !== 0 && !isOwner) return { block: false };
       clearMatchTimer(sessionKey);
       delete store.active[sessionKey];
@@ -1396,22 +1396,6 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     const leftSec = Math.max(0, Math.ceil((turnMs - (Date.now() - match.updatedAt)) / 1000));
     const cur = match.players[match.turnIdx];
     return { block: true, reply: `⏳ 现在轮到 [${cur.name}] 行动，距离超时自动判负还有 ${leftSec} 秒` };
-  }
-  if (/^结束决斗$/i.test(clean)) {
-    if (!isOwner) {
-      return { block: true, reply: '强制中止只有管理员能用哦，选手想平局散场可以发「取消决斗」让对方回复「同意取消」，或发「认输」' };
-    }
-    clearMatchTimer(sessionKey);
-    const [ap0, ap1] = match.players;
-    delete store.active[sessionKey];
-    saveStore(store);
-    return {
-      block: true,
-      reply: '🛑 管理员强制中止了当前恶魔轮盘对局，不扣分',
-      recordToHistory: true,
-      recordUserMessage: false,
-      historySummary: `恶魔轮盘已由管理员中止：[${ap0.name}] vs [${ap1.name}]（不扣分）`,
-    };
   }
 
   if (pIdx === -1) return { block: false };
